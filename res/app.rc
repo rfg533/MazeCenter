@@ -1,0 +1,22 @@
+#include <winres.h>
+#include "../src/Version.h"
+1 ICON "maze.ico"
+1 RT_MANIFEST "app.manifest"
+200 RCDATA "head.jpg"
+201 RCDATA "Speedworks.jpg"
+202 RCDATA "Engines.jpg"
+203 RCDATA "Wheels.jpg"
+204 RCDATA "Exhausts.jpg"
+205 RCDATA "Dyno.jpg"
+1 VERSIONINFO
+FILEVERSION MAZE_NUMBERS
+PRODUCTVERSION MAZE_NUMBERS
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+{ BLOCK "StringFileInfo" { BLOCK "040904b0" { VALUE "CompanyName", "maze179"
+VALUE "FileDescription", "Maze Center"
+VALUE "FileVersion", MAZE_VERSION
+VALUE "ProductName", "Maze Center"
+VALUE "ProductVersion", MAZE_VERSION
+VALUE "LegalCopyright", "maze179, MIT License"
+VALUE "OriginalFilename", "MazeCenter.exe" } } BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 } }
