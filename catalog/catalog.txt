@@ -1,4 +1,6 @@
 maze-center	1
+loader	vise	1.2.2	/letilav0/VISE/releases/download/v1.2.2/VISE-Runner-Bundle-1.2.2-windows-x64.zip	19569618	06f92c6684e45f3eb51930889db33a2e8033fbecb0dd18bd5c2ab4086c249cdd
+loader	vicehook	0.38.1	/0x000NULL/vicehook/releases/download/v0.38.1/ViceHook-0.38.1-windows-x64.zip	25061114	7c1ad35883c9d06b59e9238a6772ce161a09c485adcce8e7097673f35210977e
 mod	MazeSpeedworks	Maze Speedworks	1.4.1	v1.4.1	583276	MazeSpeedworks-1.4.1.zip	454345	724285ca9666784fe468c7b6c9646cb4e83e13e0c83b27bff87c8937ee8123cc	0a027bd00e6bff1dae400f60eb3a8be5b28646321b9fc0afe945a6deaf3d11e1	-	
 known	MazeSpeedworks	1.1.2	acf6abe5ec099ee6ffcd5126b8020a65bcdabec028475797334dcbe89dda4269
 known	MazeSpeedworks	1.2.0	8ef1764ffc336fe537c68e419500d2f5e84428e072f6e6dcece533dda63c0354

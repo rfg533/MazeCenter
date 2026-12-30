@@ -64,7 +64,7 @@ struct Zone { g::RectF r; int id; };
 static std::vector<Zone> g_zones;
 static int g_hot = 0, g_down = 0, g_focus = 0;
 static std::map<int, std::unique_ptr<g::Image>> g_pictures;
-enum : int { MAIN = 1, CHANGE, LANGUAGE, UNDO, LOGS, STOP, SELF, HELP, TICK = 100, REMOVE = 200, REPAIR = 300 };
+enum : int { MAIN = 1, CHANGE, LANGUAGE, UNDO, LOGS, STOP, SELF, LOADER, TICK = 100, REMOVE = 200, REPAIR = 300 };
 
 static Path Settings() { return g_center.data + L"\\settings.txt"; }
 static void SaveSettings() { const std::string t = std::string("language=") + (g_polish ? "pl" : "en") + "\nlauncher=" + Utf8(g_launcherChoice) + "\n"; WriteAll(Settings(), t.data(), t.size()); }
@@ -86,11 +86,13 @@ static std::wstring Say(const Result& r) {
     case Error::Stopped: return T("Stopped. Nothing in your mods was changed. Next time the download goes on from here.", "Zatrzymane. W modach nic się nie zmieniło. Następnym razem pobieranie ruszy od tego miejsca.");
     case Error::Running: return T("Close the game first. This program is still running: ", "Najpierw zamknij grę. Działa jeszcze program: ") + d;
     case Error::NoVise: return d + T(" needs VISE, which isn't in this launcher.", " wymaga VISE, a w tym launcherze go nie ma.");
-    case Error::NoLoader: return T("This folder has neither ViceHook nor VISE. The mods need one of them.", "W tym folderze nie ma ViceHooka ani VISE. Mody potrzebują jednego z nich.");
+    case Error::NoLoader: return T("There is no launcher I know in this folder. Choose the one with the program that runs the game.", "W tym folderze nie ma launchera, który znam. Wskaż folder z programem, który uruchamia grę.");
     case Error::Internet: return T("The download failed. Check your internet connection and try again. It goes on from here.", "Pobieranie się nie udało. Sprawdź internet i spróbuj jeszcze raz. Ruszy od tego miejsca.");
     case Error::Damaged: return T("A downloaded file is damaged, so it wasn't installed: ", "Pobrany plik jest uszkodzony, więc go nie zainstalowałem: ") + d;
     case Error::Space: return T("There isn't enough free space on the disk. Needed in MB: ", "Za mało wolnego miejsca na dysku. Potrzeba MB: ") + d;
     case Error::Files: return T("A file couldn't be changed, so everything was put back: ", "Nie dało się zmienić pliku, więc wszystko wróciło na miejsce: ") + NameOf(d);
+    case Error::Setup: return T("VISE's own installer stopped, so everything was put back. ", "Instalator VISE przerwał pracę, więc wszystko wróciło na miejsce. ") + d;
+    case Error::Long: return T("The path to this launcher is too long for Windows. Move the launcher to a shorter one, such as C:\\Games.", "Ścieżka do tego launchera jest za długa dla Windowsa. Przenieś launcher do krótszej, np. C:\\Gry.");
     case Error::Undo: return T("Some files couldn't be put back. Close the game and all launchers, then start Maze Center again.", "Części plików nie dało się przywrócić. Zamknij grę i launchery, a potem uruchom Maze Center jeszcze raz.");
     }
     return {};
@@ -114,7 +116,10 @@ static void Look() {
         const bool repaired = g_center.Recover();
         Launcher l;
         if (!choice.empty()) l = core::Look(choice);
-        if (!l.Works()) { const auto all = FindLaunchers(); if (!all.empty()) l = all[0]; }
+        if (!l.Works() && l.runner.empty()) { const auto all = FindLaunchers(); if (!all.empty()) l = all[0]; } // a folder the player chose is never swapped for another
+#ifdef MAZE_TEST
+        if (!choice.empty() && _wcsicmp(l.root.c_str(), choice.c_str())) l = {}; // a test never leaves its own folder
+#endif
         g_center.launcher = l;
         bool offline = false;
         if (!LoadCatalog(g_center.data, &g_center.catalog, &offline)) f.good = false, f.text = T("The list of mods couldn't be loaded. Check your internet connection and start Maze Center again.", "Nie udało się pobrać listy modów. Sprawdź internet i uruchom Maze Center jeszcze raz.");
@@ -159,11 +164,54 @@ static void InstallNow(std::vector<std::string> ids) {
     });
 }
 static bool Ask(const std::wstring& title, const std::wstring& text, const wchar_t* yes) {
+#ifdef MAZE_TEST
+    if (!Env(L"MAZE_YES").empty()) return true;
+#endif
     TASKDIALOG_BUTTON b[] = {{IDOK, yes}, {IDCANCEL, T("Cancel", "Anuluj")}};
     TASKDIALOGCONFIG c{sizeof(c)};
     c.hwndParent = g_window, c.pszWindowTitle = L"Maze Center", c.pszMainInstruction = title.c_str(), c.pszContent = text.c_str(), c.pButtons = b, c.cButtons = 2, c.nDefaultButton = IDCANCEL, c.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
     int got = 0;
     return SUCCEEDED(TaskDialogIndirect(&c, &got, nullptr, nullptr)) && got == IDOK;
+}
+// ViceHook or VISE for a launcher that has neither. 0 when the player changed their mind.
+static int AskWhich() {
+#ifdef MAZE_TEST
+    if (!Env(L"MAZE_YES").empty()) return _wtoi(Env(L"MAZE_YES").c_str());
+#endif
+    const auto& all = g_center.catalog.loaders;
+    const std::wstring vise = L"VISE " + Wide(all.at("vise").version) + T("\nWorks with all five Maze mods. Author on GitHub: letilav0", "\nDziała ze wszystkimi pięcioma modami Maze. Autor na GitHubie: letilav0"),
+                       hook = all.count("vicehook") ? L"ViceHook " + Wide(all.at("vicehook").version) + T("\nEnough for Maze Speedworks and Maze Dyno only. Author on GitHub: 0x000NULL", "\nWystarczy tylko do Maze Speedworks i Maze Dyno. Autor na GitHubie: 0x000NULL") : L"";
+    // Windows would write its own Cancel button in its own language, so ours is one of the links
+    std::vector<TASKDIALOG_BUTTON> b{{101, vise.c_str()}};
+    if (!hook.empty() && TakesHook(g_view.launcher)) b.push_back({102, hook.c_str()});
+    b.push_back({IDCANCEL, T("Not now", "Nie teraz")});
+    TASKDIALOGCONFIG c{sizeof(c)};
+    c.hwndParent = g_window, c.pszWindowTitle = L"Maze Center", c.pszMainInstruction = T("Which one do you want?", "Co zainstalować?"), c.pszContent = T("Mods need one of these to work. It is downloaded from its author's GitHub and checked. You can take the change back.", "Mody potrzebują jednego z nich, żeby działać. Pobiorę go z GitHuba autora i sprawdzę. Zmianę można cofnąć.");
+    c.pButtons = b.data(), c.cButtons = (UINT)b.size(), c.nDefaultButton = 101, c.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    int got = 0;
+    return SUCCEEDED(TaskDialogIndirect(&c, &got, nullptr, nullptr)) && got > 100 ? got - 100 : 0;
+}
+static void LoaderNow() {
+    const Launcher& l = g_view.launcher;
+    auto ids = Offers(l, g_center.catalog);
+    if (!l.Works()) {
+        const int n = AskWhich();
+        if (!n) return;
+        ids = {n == 2 ? "vicehook" : "vise"};
+    } else {
+        std::wstring what, by;
+        for (const auto& id : ids) {
+            const bool vise = id == "vise";
+            const std::string& had = vise ? l.vise : l.hook;
+            what += (vise ? L"VISE " : L"ViceHook ") + (had.empty() ? L"" : Wide(had) + L" \u2192 ") + Wide(g_center.catalog.loaders[id].version) + (vise ? T(" by letilav0", ", autor: letilav0") : T(" by 0x000NULL", ", autor: 0x000NULL")) + L"\n";
+        }
+        if (!Ask(l.hasVise ? T("Update the mod loader?", "Zaktualizować?") : T("Install VISE?", "Zainstalować VISE?"), what + T("\nIt is downloaded from its author's GitHub and checked. Your mods, menu and settings stay, and you can take the change back.", "\nPobiorę to z GitHuba autora i sprawdzę. Twoje mody, menu i ustawienia zostaną, a zmianę można cofnąć."), l.hasVise ? T("Update", "Zaktualizuj") : T("Install", "Zainstaluj"))) return;
+    }
+    Start([ids](Finished& f) {
+        const Result r = g_center.Setup(ids);
+        f.good = bool(r), f.text = r ? T("Done. Now you can choose your mods.", "Gotowe. Teraz możesz wybrać mody.") : Say(r);
+        f.view = MakeView(g_view.offline);
+    });
 }
 static void RemoveNow(int i) {
     const Mod& m = g_center.catalog.mods[i];
@@ -184,6 +232,7 @@ static void UndoNow() {
     Start([](Finished& f) {
         const Result r = g_center.Undo();
         f.good = bool(r), f.text = r ? T("The last change was taken back.", "Ostatnia zmiana cofnięta.") : Say(r);
+        if (r) g_center.launcher = core::Look(g_center.launcher.root); // it may have been ViceHook or VISE
         f.view = MakeView(g_view.offline);
     });
 }
@@ -225,19 +274,19 @@ static void ChooseFolder() {
     IShellItem* i = nullptr;
     PWSTR p = nullptr;
     if (SUCCEEDED(d->Show(g_window)) && SUCCEEDED(d->GetResult(&i)) && SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
-        if (const Launcher l = core::Look(p); l.Works()) g_launcherChoice = l.root, SaveSettings(), ::Look();
+        if (const Launcher l = core::Look(p); l.Works() || !l.runner.empty()) g_launcherChoice = l.root, SaveSettings(), ::Look();
         else g_good = false, g_text = Say({Error::NoLoader}), InvalidateRect(g_window, nullptr, FALSE);
         CoTaskMemFree(p);
     }
     if (i) i->Release();
     d->Release();
 }
-static void Open(const wchar_t* url) { ShellExecuteW(g_window, L"open", url, nullptr, nullptr, SW_SHOWNORMAL); }
 
 static bool Enabled(int id) {
-    if (id == LANGUAGE || id == HELP) return true;
+    if (id == LANGUAGE) return true;
     if (g_busy) return id == STOP && g_center.stage != 3 && !g_center.progress.stop;
     if (id == MAIN) return !MakePlan().ids.empty();
+    if (id == LOADER) return g_view.launcher.Works() ? !Offers(g_view.launcher, g_center.catalog).empty() : !g_view.launcher.runner.empty() && g_center.catalog.loaders.count("vise");
     if (id == SELF) return Compare(g_center.catalog.version, VERSION) > 0;
     return true;
 }
@@ -248,7 +297,7 @@ static void Press(int id) {
     else if (id == STOP) g_center.progress.stop = true;
     else if (id == CHANGE) ChooseFolder();
     else if (id == LANGUAGE) g_polish = !g_polish, g_text.clear(), SaveSettings();
-    else if (id == HELP) Open(g_view.launcher.Works() ? L"https://github.com/letilav0/VISE/releases" : L"https://github.com/0x000NULL/vicehook/releases");
+    else if (id == LOADER) LoaderNow();
     else if (id == UNDO) UndoNow();
     else if (id == LOGS) LogsNow();
     else if (id == SELF) UpdateSelf();
@@ -366,10 +415,15 @@ static void Draw(g::Graphics& c) {
         if (l.hookInMods) what = L"ViceHook " + Wide(l.hook);
         if (l.hasVise) what += (what.empty() ? L"" : L"   ") + (L"VISE " + Wide(l.vise));
         Text(c, l.name, g::RectF(40, 149, 330, 26), 17, WHITE, true), Text(c, Shown(l.root), g::RectF(40, 172, 480, 20), 12.5f, SOFT);
-        Text(c, what, g::RectF(540, 154, 240, 36), 15, CYAN, false, RIGHT);
+        const auto offers = g_busy ? std::vector<std::string>{} : Offers(l, g_center.catalog);
+        const float room = offers.empty() ? 0.f : 146.f;
+        Text(c, what, g::RectF(540 - room, 149, 240, offers.empty() ? 46.f : 26.f), 15, CYAN, false, RIGHT);
+        if (!offers.empty()) Button(c, g::RectF(650, 156, 134, 32), LOADER, !l.hasVise ? T("Install VISE", "Zainstaluj VISE") : offers.size() > 1 ? T("Update both", "Aktualizuj oba") : offers[0] == "vise" ? T("Update VISE", "Aktualizuj VISE") : T("Update ViceHook", "Aktualizuj ViceHook"), CYAN, 13);
+    } else if (!l.runner.empty()) {
+        Text(c, l.name, g::RectF(40, 149, 330, 26), 17, WHITE, true), Text(c, g_busy ? Shown(l.root) : T("Mods need ViceHook or VISE, and neither is here yet", "Mody potrzebują ViceHooka albo VISE, a tu nie ma jeszcze żadnego"), g::RectF(40, 172, 480, 20), 13, g_busy ? SOFT : ORANGE);
+        if (!g_busy && g_view.ready && g_center.catalog.loaders.count("vise")) Button(c, g::RectF(560, 156, 224, 32), LOADER, T("Install ViceHook or VISE", "Zainstaluj ViceHook lub VISE"), PINK, 14, true);
     } else if (!g_busy) {
-        Text(c, T("No launcher with ViceHook or VISE found", "Nie znalazłem launchera z ViceHookiem lub VISE"), g::RectF(40, 154, 520, 36), 17, ORANGE, true);
-        Button(c, g::RectF(620, 156, 150, 32), HELP, T("Get ViceHook", "Pobierz ViceHook"), CYAN);
+        Text(c, T("No launcher found. Choose the folder it is in.", "Nie znalazłem launchera. Wskaż jego folder."), g::RectF(40, 154, 700, 36), 17, ORANGE, true);
     } else Text(c, T("Looking for your launcher...", "Szukam launchera..."), g::RectF(40, 154, 520, 36), 17, SOFT);
     if (!g_busy || g_view.ready) Button(c, g::RectF(796, 156, 124, 32), CHANGE, T("Change folder", "Zmień folder"), LINE);
 
@@ -407,7 +461,7 @@ static void Draw(g::Graphics& c) {
         else if (p.other && !p.fresh) t = T("Update ", "Zaktualizuj ") + n;
         else if (p.fresh) t = T("Install and update ", "Instaluj i aktualizuj ") + n;
         else if (left) t = T("Choose mods from the list", "Zaznacz mody na liście");
-        if (!l.Works()) t = T("Choose the folder first", "Najpierw wskaż folder");
+        if (!l.Works()) t = l.runner.empty() ? T("Choose the folder first", "Najpierw wskaż folder") : T("First ViceHook or VISE", "Najpierw ViceHook lub VISE");
         Button(c, big, MAIN, t, PINK, 19, true);
     }
     const bool back = g_view.last.there && g_view.last.finished;

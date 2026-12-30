@@ -138,6 +138,7 @@ struct Launcher {
     Path root, name;
     std::string hook, vise; // versions, empty when not there
     bool hookInMods = false, hasVise = false;
+    std::wstring runner; // the program that runs the game, when it is one we know
     bool Works() const { return hookInMods || hasVise; }
     Path Mods() const { return root + L"\\mods"; }
     Path Plugins() const { return hookInMods ? root + L"\\mods" : root + L"\\plugins"; }    // where the .asi files belong
@@ -165,8 +166,18 @@ inline std::string VersionIn(const Path& log, const std::string& words) {
     return t.substr(a, b - a);
 }
 
+inline std::wstring Lower(std::wstring t) { for (wchar_t& c : t) c = towlower(c); return t; }
+// Programs that run the game. SURE ones are looked for, the others count only in a folder the player chose.
+inline bool IsRunner(const std::wstring& file, bool chosen) {
+    const std::wstring n = Lower(file);
+    if (n.size() < 5 || n.substr(n.size() - 4) != L".exe") return false;
+    for (const wchar_t* no : {L"launcher", L"setup", L"install", L"unins", L"crash", L"updat", L"helper", L"trainer", L"-native", L"_test", L"-test", L"debug"}) if (n.find(no) != std::wstring::npos) return false;
+    for (const wchar_t* s : {L"vodka", L"larp", L"darner", L"victory", L"revictory", L"nvictory", L"tequila", L"lmb"}) if (n.rfind(s, 0) == 0) return true;
+    if (chosen) for (const wchar_t* s : {L"cnf", L"gimzzy", L"gimmzy", L"minixs", L"minivi", L"kovak", L"sousa", L"jaxe", L"thanos", L"scarlett", L"aura", L"oceandrive", L"vesper", L"pengvin", L"clancy.exe", L"foxhound.exe", L"palmline.exe", L"hustler", L"yotikz", L"whiskey.exe", L"jhx.exe", L"jbox.exe"}) if (n.rfind(s, 0) == 0) return true;
+    return false;
+}
 // The player may choose the mods or the plugins folder too.
-inline Launcher Look(Path p) {
+inline Launcher Look(Path p, bool chosen = true) {
     while (!p.empty() && p.back() == L'\\') p.pop_back();
     for (const wchar_t* inner : {L"mods", L"plugins", L"scripts"}) if (!_wcsicmp(NameOf(p).c_str(), inner)) { p = Parent(p); break; }
     Launcher l;
@@ -174,7 +185,9 @@ inline Launcher Look(Path p) {
     if (!_wcsicmp(l.name.c_str(), L"bin")) l.name = NameOf(Parent(p));
     l.hookInMods = IsFile(p + L"\\mods\\ViceHook.dll"), l.hasVise = IsFile(p + L"\\vise_core.dll");
     if (l.hookInMods && (l.hook = FileVersion(p + L"\\mods\\ViceHook.dll")).empty()) l.hook = VersionIn(p + L"\\mods\\ViceHook.log", "ViceHook ");
-    if (l.hasVise && (l.vise = VersionIn(p + L"\\vise.log", "bootstrap started; version=")).empty()) l.vise = FileVersion(p + L"\\vise_core.dll");
+    // the log comes last: after an update it still names the old version
+    if (l.hasVise && (l.vise = FileVersion(p + L"\\vise_core.dll")).empty() && (l.vise = VersionIn(p + L"\\vise-bundle.json", "\"version\": \"")).empty()) l.vise = VersionIn(p + L"\\vise.log", "bootstrap started; version=");
+    for (const Path& n : Names(p + L"\\*.exe", false)) if (l.runner.empty() && IsRunner(n, chosen)) l.runner = n;
     return l;
 }
 
@@ -206,16 +219,19 @@ inline Path InTheWay(const Launcher& l, const std::vector<Path>& running = Runni
 // Running first, then the folders launchers use, then any folder there that looks the same.
 inline std::vector<Launcher> FindLaunchers(const Path& local = Env(L"LOCALAPPDATA"), const std::vector<Path>& running = RunningPrograms()) {
     std::vector<Launcher> out;
-    auto add = [&out](const Path& p) {
-        const Launcher l = Look(p);
-        if (!l.Works()) return;
+    bool bare = false; // the second round takes launchers that have neither ViceHook nor VISE yet
+    auto add = [&](const Path& p) {
+        const Launcher l = Look(p, false);
+        if (l.Works() == bare || (bare && l.runner.empty())) return;
         for (const Launcher& o : out) if (!_wcsicmp(o.root.c_str(), l.root.c_str())) return;
         out.push_back(l);
     };
-    for (const Path& p : running) if (Under(p, local) || IsFile(Parent(p) + L"\\vise_core.dll") || IsFile(Parent(p) + L"\\mods\\ViceHook.dll")) add(Parent(p));
-    if (local.empty()) return out;
+    for (int round = 0; round < 2; round++, bare = true) {
+    for (const Path& p : running) if (bare ? IsRunner(NameOf(p), false) : Under(p, local) || IsFile(Parent(p) + L"\\vise_core.dll") || IsFile(Parent(p) + L"\\mods\\ViceHook.dll")) add(Parent(p));
+    if (local.empty()) continue;
     for (const wchar_t* n : {L"VODKA", L"larp", L"Darner", L"victory", L"Tequila", L"LMB Translation\\bin"}) add(local + L"\\" + n);
     for (const Path& n : Names(local + L"\\*", true)) add(local + L"\\" + n), add(local + L"\\" + n + L"\\bin");
+    }
     return out;
 }
 
@@ -234,7 +250,12 @@ struct Mod {
     std::vector<Item> items;
     std::map<std::string, std::string> known; // hash of an .asi -> its version
 };
+struct Loader { // ViceHook or VISE, as their authors publish them
+    std::string version, path, hash;
+    int64_t size = 0;
+};
 struct Catalog {
+    std::map<std::string, Loader> loaders;
     std::vector<Mod> mods;
     std::string version, hash, path; // the newest Maze Center
     int64_t size = 0;
@@ -269,7 +290,11 @@ inline bool ReadCatalog(const std::string& text, Catalog* out) {
     for (const std::string& line : lines) {
         const auto f = Split(line, '\t');
         if (f[0] == "center" && f.size() >= 5 && IsHash(f[3])) c.version = f[1], c.size = atoll(f[2].c_str()), c.hash = f[3], c.path = f[4];
-        else if (f[0] == "mod" && f.size() >= 12) {
+        else if (f[0] == "loader" && f.size() >= 6) {
+            const std::string home = f[1] == "vise" ? "/letilav0/VISE/releases/download/" : "/0x000NULL/vicehook/releases/download/";
+            if ((f[1] != "vise" && f[1] != "vicehook") || f[3].rfind(home, 0) || f[3].find("..") != std::string::npos || !IsHash(f[5])) return false;
+            c.loaders[f[1]] = {f[2], f[3], f[5], atoll(f[4].c_str())};
+        } else if (f[0] == "mod" && f.size() >= 12) {
             Mod m;
             m.id = f[1], m.name = f[2], m.version = f[3], m.tag = f[4], m.size = atoll(f[5].c_str()), m.zipName = f[6], m.zipSize = atoll(f[7].c_str()), m.zipHash = f[8], m.listHash = f[9], m.needsVise = f[10] == "vise", m.needs = f[11];
             if (!IsWord(m.id) || m.id.rfind("Maze", 0) || !IsWord(m.tag) || !IsWord(m.zipName) || !IsHash(m.zipHash) || !IsHash(m.listHash)) return false;
@@ -403,6 +428,22 @@ inline Status Check(const Launcher& l, const Mod& m, bool thorough = false) {
     return s;
 }
 
+// What of ViceHook and VISE can be put in or updated here, ViceHook first. A build of an unknown version is left alone.
+inline std::vector<std::string> Offers(const Launcher& l, const Catalog& c) {
+    std::vector<std::string> out;
+    const auto hook = c.loaders.find("vicehook"), vise = c.loaders.find("vise");
+    // Leonida Undead (ZombieMode.asi) runs only on its own ViceHook
+    if (hook != c.loaders.end() && l.hookInMods && !l.hook.empty() && Compare(l.hook, hook->second.version) < 0 && !IsFile(l.Mods() + L"\\ZombieMode.asi")) out.push_back("vicehook");
+    if (vise != c.loaders.end() && (l.hasVise ? !l.vise.empty() && Compare(l.vise, vise->second.version) < 0 : !l.runner.empty())) out.push_back("vise");
+    return out;
+}
+// ViceHook needs a launcher that loads the mods folder by itself.
+inline bool TakesHook(const Launcher& l) {
+    const std::wstring n = Lower(l.runner);
+    for (const wchar_t* s : {L"vodka", L"larp", L"darner", L"victory", L"revictory"}) if (n.rfind(s, 0) == 0) return true;
+    return false;
+}
+
 // ---- Changes that can be taken back ----
 
 // Every step is written down before it is made. What was there goes to the backup, and Undo puts it back.
@@ -443,6 +484,52 @@ public:
         return false;
     }
     bool Finish() { const bool ok = Note(L"OK"); log_.Close(); return ok; }
+
+    // Around another program that changes files in ROOT: keeps a copy of everything it may touch, then writes down only what it did.
+    using Seen = std::map<Path, std::string>;
+    static void Walk(const Path& p, Seen* out) {
+        const DWORD a = GetFileAttributesW(p.c_str());
+        if (a == INVALID_FILE_ATTRIBUTES || a & FILE_ATTRIBUTE_REPARSE_POINT) return;
+        (*out)[p] = "folder";
+        for (const Path& f : Names(p + L"\\*", false)) (*out)[p + L"\\" + f] = HashFile(p + L"\\" + f);
+        for (const Path& f : Names(p + L"\\*", true)) Walk(p + L"\\" + f, out);
+    }
+    static Seen Scope(const Path& root) {
+        Seen s;
+        for (const wchar_t* d : {L"plugins", L"profiles", L"scripts", L"tools"}) Walk(root + L"\\" + d, &s);
+        for (const wchar_t* d : {L"mods", L"mods\\stream"}) if (IsFolder(root + L"\\" + d)) s[root + L"\\" + d] = "folder";
+        for (const wchar_t* n : {L"xinput1_4*", L"vise*", L".vise*", L"ViceHook*", L"mods\\README.txt", L"mods\\stream\\README.txt"})
+            for (const Path& f : Names(root + L"\\" + n, false)) { const Path p = Parent(root + L"\\" + n) + L"\\" + f; s[p] = HashFile(p); }
+        return s;
+    }
+    Seen before_;
+    std::map<Path, Path> copies_;
+    // WILL: the files the other program brings, below ROOT.
+    bool Guard(const Path& root, const std::vector<Path>& will) {
+        before_ = Scope(root);
+        for (const auto& [p, hash] : before_) {
+            if (hash == "folder") continue;
+            const Path kept = folder_ + L"\\" + std::to_wstring(count_++);
+            if (!CopyFileW(p.c_str(), kept.c_str(), TRUE)) return failed = p, false;
+            copies_[p] = kept;
+        }
+        std::set<Path> folders;
+        for (const Path& f : will) for (Path d = Parent(root + L"\\" + f); Under(d, root); d = Parent(d)) if (!IsFolder(d)) folders.insert(d);
+        for (const Path& d : folders) if (!Note(L"D\t" + d)) return false; // the outer ones come first
+        for (const auto& [p, kept] : copies_) if (!Note(L"R\t" + p + L"\t" + kept) || !Note(L"N\t" + p)) return false;
+        for (const Path& f : will) if (const Path p = root + L"\\" + f; !IsFile(p) && !Note(L"N\t" + p)) return false;
+        return true;
+    }
+    // FIRST: the journal as it was before Guard.
+    bool Settle(const Path& root, std::string first) {
+        const Seen now = Scope(root);
+        for (const auto& [p, hash] : now) if (hash == "folder" && !before_.count(p)) first += Utf8(L"D\t" + p + L"\n");
+        for (const auto& [p, kept] : copies_) if (const auto n = now.find(p); n == now.end() || n->second != before_[p]) first += Utf8(L"R\t" + p + L"\t" + kept + L"\n");
+        for (const auto& [p, hash] : now) if (const auto b = before_.find(p); hash != "folder" && (b == before_.end() || b->second != hash)) first += Utf8(L"N\t" + p + L"\n");
+        first += "OK\n";
+        log_.Close();
+        return WriteAll(Journal(folder_), first.data(), first.size());
+    }
     void Stop() { log_.Close(); }
 
     struct Last { bool there = false, finished = false; std::wstring what; };
@@ -480,12 +567,36 @@ public:
 
 // ---- The work ----
 
-enum class Error { None, Stopped, Running, NoVise, NoLoader, Internet, Damaged, Space, Files, Undo };
+enum class Error { None, Stopped, Running, NoVise, NoLoader, Internet, Damaged, Space, Files, Undo, Setup, Long };
 struct Result {
     Error error = Error::None;
     std::wstring detail;
     explicit operator bool() const { return error == Error::None; }
 };
+
+// Runs a program without a window and waits. What it prints goes to LOG. It ends together with us.
+inline bool RunHidden(std::wstring line, const Path& folder, const Path& log, DWORD* code, DWORD most = 5 * 60000) {
+    SECURITY_ATTRIBUTES pass{sizeof(pass), nullptr, TRUE};
+    const HANDLE out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &pass, CREATE_ALWAYS, 0, nullptr), in = CreateFileW(L"NUL", GENERIC_READ, 3, &pass, OPEN_EXISTING, 0, nullptr);
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit));
+    STARTUPINFOW s{sizeof(s)};
+    s.dwFlags = STARTF_USESTDHANDLES, s.hStdInput = in, s.hStdOutput = out, s.hStdError = out;
+    PROCESS_INFORMATION p{};
+    bool good = out != INVALID_HANDLE_VALUE && CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, folder.c_str(), &s, &p);
+    if (good) {
+        AssignProcessToJobObject(job, p.hProcess), ResumeThread(p.hThread);
+        good = WaitForSingleObject(p.hProcess, most) == WAIT_OBJECT_0 && GetExitCodeProcess(p.hProcess, code);
+        if (!good) TerminateJobObject(job, 1), WaitForSingleObject(p.hProcess, 5000);
+        CloseHandle(p.hThread), CloseHandle(p.hProcess);
+    }
+    CloseHandle(job);
+    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+    return good;
+}
 
 struct Center {
     Path data; // our own folder
@@ -596,6 +707,88 @@ struct Center {
         return End(change, good);
     }
 
+    Path SetupLog() const { return data + L"\\vise-install.log"; }
+
+    // Puts in or updates ViceHook and VISE. ViceHook's files are copied, as its page says. VISE has an installer that
+    // knows the launchers, so that one does the work.
+    Result Setup(const std::vector<std::string>& ids) {
+        progress.done = 0, progress.all = 0, stage = 1;
+        if (ids.empty() || launcher.root.empty()) return {Error::NoLoader};
+        if (const Path p = InTheWay(launcher, running()); !p.empty()) return {Error::Running, p};
+        int64_t need = 400 << 20;
+        for (const auto& id : ids) {
+            const auto l = catalog.loaders.find(id);
+            if (l == catalog.loaders.end()) return {Error::Files};
+            progress.all += l->second.size;
+        }
+        MakeFolders(Work());
+        ULARGE_INTEGER free1{}, free2{};
+        GetDiskFreeSpaceExW(Work().c_str(), &free1, nullptr, nullptr), GetDiskFreeSpaceExW(launcher.root.c_str(), &free2, nullptr, nullptr);
+        if ((int64_t)free1.QuadPart < need || (int64_t)free2.QuadPart < need) return {Error::Space, std::to_wstring(need >> 20)};
+        stage = 2;
+        std::map<std::string, std::vector<Path>> files; // what is in each package
+        for (const auto& id : ids) {
+            const Loader& l = catalog.loaders[id];
+            const Path zipped = Work() + L"\\" + Wide(l.path.substr(l.path.rfind('/') + 1)), to = Work() + L"\\" + Wide(id);
+            bool good = false;
+            for (int k = 0; k < 2 && !good; k++) {
+                const int64_t before = progress.done;
+                if (!g_fetch(GITHUB, l.path, zipped, l.size, &progress)) return {progress.stop ? Error::Stopped : Error::Internet, NameOf(zipped)};
+                good = HashFile(zipped) == l.hash;
+                if (!good) DeleteFileW(zipped.c_str()), progress.done = before;
+            }
+            Wipe(to);
+            if (!good || !UnpackAll(zipped, to, &files[id])) return {Error::Damaged, NameOf(zipped)};
+        }
+        // Windows' own limit, which the installer can't pass. The names it uses on the way are a little longer.
+        for (const Path& f : files["vise"]) if (std::max(Work().size() + 5, launcher.root.size()) + f.size() + 20 >= MAX_PATH) return {Error::Long, launcher.root};
+        stage = 3;
+        if (progress.stop) return {Error::Stopped};
+        if (const Path p = InTheWay(launcher, running()); !p.empty()) return {Error::Running, p};
+        std::wstring what;
+        for (const auto& id : ids) what += Path(what.empty() ? L"" : L", ") + (id == "vise" ? L"VISE " : L"ViceHook ") + Wide(catalog.loaders[id].version);
+        Change change;
+        if (!change.Begin(Backup(), L"+ " + what)) return {Error::Files, Backup()};
+        for (const auto& id : ids) if (id == "vicehook" && !PutHook(change)) return End(change, false);
+        if (std::find(ids.begin(), ids.end(), "vise") != ids.end()) {
+            std::string first, said;
+            const Path from = Work() + L"\\vise";
+            std::vector<Path> will{L"vise.ini", L"ViceHook.ini", L".vise-install-manifest.json", L"plugins\\vise-menu-settings.json"};
+            for (const Path& f : files["vise"]) { const Path& r = f; if (r.find(L'\\') == Path::npos ? r == L"xinput1_4.dll" || r == L"vise_core.dll" || r == L"ViceHook.dll" || r == L"vise-bundle.json" : r.rfind(L"plugins\\", 0) == 0 || r.rfind(L"profiles\\", 0) == 0 || r.rfind(L"scripts\\", 0) == 0 || r.rfind(L"tools\\", 0) == 0 || r.rfind(L"mods\\", 0) == 0) will.push_back(r); }
+            if (!ReadAll(Change::Journal(Backup()), &first) || !change.Guard(launcher.root, will)) return End(change, false);
+            // The path goes in a variable, so that no letter in it means anything to the command line.
+            const std::pair<const wchar_t*, std::wstring> words[] = {{L"VISE_ARG1", L"/install"}, {L"VISE_ARG2", launcher.root}, {L"VISE_ARG3", L"-Menu"}, {L"VISE_ARG4", MenuFor()}, {L"VISE_ARG5", L""}, {L"VISE_ARG6", L""}, {L"VISE_ARG7", L""}, {L"VISE_ARG8", L""}};
+            for (const auto& [n, v] : words) SetEnvironmentVariableW(n, v.empty() ? nullptr : v.c_str());
+            wchar_t sys[MAX_PATH];
+            GetSystemDirectoryW(sys, MAX_PATH);
+            DWORD code = 99;
+            const bool ran = RunHidden(L"\"" + Path(sys) + L"\\cmd.exe\" /d /c .\\Install-VISE.cmd", from, SetupLog(), &code);
+            for (const auto& [n, v] : words) SetEnvironmentVariableW(n, nullptr);
+            if (!ran || code || HashFile(launcher.root + L"\\vise_core.dll") != HashFile(from + L"\\vise_core.dll")) {
+                ReadAll(SetupLog(), &said);
+                std::wstring why;
+                for (const auto& s : Split(said, '\n')) if (const size_t i = s.find("[ERROR] "); i != std::string::npos && why.empty()) why = Wide(s.substr(i + 8));
+                if (why.empty()) why = ran ? L"(" + std::to_wstring(code) + L")" : L"(cmd)";
+                if (!change.Settle(launcher.root, first)) change.Stop(); // it can leave copies of its own behind
+                return Change::Undo(Backup()) ? Result{code == 3 ? Error::Running : Error::Setup, code == 3 ? launcher.runner : why} : Result{Error::Undo};
+            }
+            if (!change.Settle(launcher.root, first)) return change.Stop(), Change::Undo(Backup()) ? Result{Error::Files, Backup()} : Result{Error::Undo};
+            Wipe(Work());
+            launcher = Look(launcher.root);
+            return {};
+        }
+        const Result r = End(change, true);
+        launcher = Look(launcher.root);
+        return r;
+    }
+    // The menu the player already has stays.
+    std::wstring MenuFor() const {
+        if (const std::string m = VersionWord(launcher.root + L"\\.vise-install-manifest.json", "\"trainer_menu\":"); m == "vise" || m == "kerosene" || m == "kerosene-only" || m == "none") return Wide(m);
+        if (IsFile(launcher.root + L"\\plugins\\vise-menu.asi")) return L"vise";
+        for (const wchar_t* n : {L"mods\\ViceMenu.asi", L"mods\\Kerosene.asi", L"plugins\\Kerosene.asi"}) if (IsFile(launcher.root + L"\\" + n)) return L"none";
+        return launcher.hasVise ? L"none" : L"vise";
+    }
+
     // Our files in the folder they don't belong to.
     std::vector<Path> Misplaced(const Mod& m) const {
         std::vector<Path> out;
@@ -647,6 +840,7 @@ struct Center {
             add(launcher.root + L"\\" + d + L"\\ViceHook.log", Utf8(d) + "/ViceHook.log");
         }
         add(launcher.root + L"\\vise.log", "vise.log");
+        add(SetupLog(), "vise-install.log");
         std::string about = "Maze Center report\r\nLauncher: " + Utf8(launcher.name) + "\r\nViceHook in mods: " + (launcher.hookInMods ? launcher.hook.empty() ? "yes" : launcher.hook : "no") + "\r\nVISE: " + (launcher.hasVise ? launcher.vise.empty() ? "yes" : launcher.vise : "no") + "\r\n";
         static const char* STATES[] = {"not installed", "good", "old", "files missing", "in the wrong folder or twice", "unknown version"};
         for (const Mod& m : catalog.mods) { const Status s = Check(launcher, m, true); about += m.name + ": " + STATES[(int)s.state] + (s.version.empty() ? "" : ", " + s.version) + (s.state != State::None && s.bad ? ", " + std::to_string(s.bad) + " files differ" : "") + "\r\n"; }
@@ -656,6 +850,62 @@ struct Center {
     }
 
 private:
+    static std::string VersionWord(const Path& file, const std::string& key) {
+        std::string t;
+        if (!ReadAll(file, &t)) return {};
+        size_t i = t.find(key);
+        if (i == std::string::npos || (i = t.find('"', i + key.size())) == std::string::npos) return {};
+        const size_t e = t.find('"', i + 1);
+        return e == std::string::npos ? "" : t.substr(i + 1, e - i - 1);
+    }
+    // ViceHook's files into mods. One that is turned off stays off, and its menu comes only where there is no other.
+    bool PutHook(Change& change) {
+        const Path from = Work() + L"\\vicehook\\bin\\", to = launcher.Mods() + L"\\", listAt = to + L"ViceHook-installed.json";
+        const std::string version = catalog.loaders["vicehook"].version;
+        const bool fresh = !launcher.hookInMods;
+        std::string list, mine;
+        const bool had = ReadAll(listAt, &list);
+        bool menu = IsFile(to + L"ViceMenu.asi");
+        if (fresh && !menu && !IsFile(to + L"Kerosene.asi") && !launcher.hasVise) menu = true;
+        for (const wchar_t* n : {L"ViceHook.dll", L"ViceLua.asi", L"ViceLuau.asi", L"ViceJS.asi", L"ViceModSdk.asi", L"ViceMenu.asi"}) {
+            if ((n == std::wstring(L"ViceMenu.asi") && !menu) || (!IsFile(to + n) && (IsFile(to + n + L".off") || IsFile(to + n + L".disabled")))) continue;
+            const std::string now = HashFile(from + n);
+            std::string was = HashFile(to + n);
+            mine += (mine.empty() ? "" : ",") + std::string("\r\n    { \"file\": \"") + Utf8(n) + "\", \"sha256\": \"" + now + "\" }";
+            if (was == now) continue;
+            if (now.empty() || !change.Put(from + n, to + n)) return false;
+            for (int k = 0; k < 2 && !was.empty(); k++) { // the list of ViceHook's own installer stays true
+                for (size_t i = 0; (i = list.find(was, i)) != std::string::npos; i += 64) list.replace(i, 64, now);
+                for (char& c : was) c = (char)toupper((uint8_t)c);
+            }
+        }
+        if (had) {
+            if (const std::string old = VersionWord(listAt, "\"version\":"); !old.empty()) if (const size_t i = list.find("\"" + old + "\""); i != std::string::npos) list.replace(i + 1, old.size(), version);
+        } else list = "{\r\n  \"version\": \"" + version + "\",\r\n  \"menu\": \"" + (menu ? "ViceMenu" : "None") + "\",\r\n  \"files\": [" + mine + "\r\n  ]\r\n}\r\n";
+        const Path made = Work() + L"\\list.json";
+        return WriteAll(made, list.data(), list.size()) && change.Put(made, listAt);
+    }
+    // A whole archive into an empty folder of ours.
+    static bool UnpackAll(const Path& file, const Path& to, std::vector<Path>* names) {
+        std::string t;
+        std::vector<zip::Entry> list;
+        if (!ReadAll(file, &t, 128 << 20) || !zip::List((const uint8_t*)t.data(), t.size(), &list) || list.empty() || list.size() > 5000) return false;
+        // the folder that everything is in is left out, to keep the paths short
+        std::string top = list[0].name.substr(0, list[0].name.find('/') + 1);
+        for (const auto& e : list) if (top.empty() || e.name.rfind(top, 0)) { top.clear(); break; }
+        Bytes b;
+        int64_t all = 0;
+        for (const auto& e : list) {
+            const std::string& n = e.name;
+            if (n.empty() || n.back() == '/') continue;
+            if (n[0] == '/' || n.find("..") != std::string::npos || n.find_first_of("\\:*?\"<>|") != std::string::npos || (all += e.size) > 300 << 20) return false;
+            if (!zip::Unpack((const uint8_t*)t.data(), t.size(), e, &b)) return false;
+            const Path rel = Slashes(Wide(n.substr(top.size())));
+            if (!WriteAll(to + L"\\" + rel, b.data(), b.size())) return false;
+            names->push_back(rel);
+        }
+        return !names->empty();
+    }
     Result End(Change& change, bool good) {
         if (good && change.Finish()) return Wipe(Work()), Result{};
         change.Stop();
