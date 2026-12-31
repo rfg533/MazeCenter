@@ -1,7 +1,7 @@
 maze-center	1
 loader	vise	1.2.2	/letilav0/VISE/releases/download/v1.2.2/VISE-Runner-Bundle-1.2.2-windows-x64.zip	19569618	06f92c6684e45f3eb51930889db33a2e8033fbecb0dd18bd5c2ab4086c249cdd
 loader	vicehook	0.38.1	/0x000NULL/vicehook/releases/download/v0.38.1/ViceHook-0.38.1-windows-x64.zip	25061114	7c1ad35883c9d06b59e9238a6772ce161a09c485adcce8e7097673f35210977e
-mod	MazeSpeedworks	Maze Speedworks	1.4.1	v1.4.1	583276	MazeSpeedworks-1.4.1.zip	454345	724285ca9666784fe468c7b6c9646cb4e83e13e0c83b27bff87c8937ee8123cc	0a027bd00e6bff1dae400f60eb3a8be5b28646321b9fc0afe945a6deaf3d11e1	-	
+mod	MazeSpeedworks	Maze Speedworks	1.5.0	v1.5.0	737900	MazeSpeedworks-1.5.0.zip	552528	c0b2a61ec48eff68fefc112350a708f2dcc8840be0e89956c6b3415e62ac1bbd	1def76ccc5676547b505c33cc52809c57532c5d41b89f6c64a3075e4f27f3fe8	-	
 known	MazeSpeedworks	1.1.2	acf6abe5ec099ee6ffcd5126b8020a65bcdabec028475797334dcbe89dda4269
 known	MazeSpeedworks	1.2.0	8ef1764ffc336fe537c68e419500d2f5e84428e072f6e6dcece533dda63c0354
 known	MazeSpeedworks	1.3.0	ba6f81eb25531f4ae11d0c2e3340120bde3825e2bca6e83acf2716533a302768
@@ -12,6 +12,7 @@ known	MazeSpeedworks	1.3.7	e76e44a679176622f8c0fe0cb57e89938dc5e4568f747bfd33d7b
 known	MazeSpeedworks	1.3.8	3384f062fcfc2fc23b2556f47e72e68edbf595031887a01529d9ee0c71a0c4e8
 known	MazeSpeedworks	1.3.9	af4a3e5dce80d0f8c18d2b2eb098fc789e741b819bd9e6f0c28b26d4fafd6954
 known	MazeSpeedworks	1.4.0	6a44df4542c02560175d4ae76a0719984636bed428fa1ce74b534ba89a17f01c
+known	MazeSpeedworks	1.4.1	d5ba78415d2ffd2e35a5ecc87f8aba7911a395ee357835bf5ca2a51e33c523d4
 mod	MazeEngines	Maze Engines	1.5.5	v1.5.5	671952720	MazeEngines-1.5.5.zip	366721059	37ae2c7e941a2a53ca87fc2105efbc803f15f20e7163e97fd0acc3d13f2252ce	ca5935db137d723ad302c1f14ac83b51955868865ac3be844785add43f1bb698	vise	MazeSpeedworks
 known	MazeEngines	1.0.0	1d14b00288931755c14f181b15af0300d0449310ba540edbd61ba5101345c852
 known	MazeEngines	1.5.0	0c65db8a99e06f38ab9f50c03beb8de664d9813f0fedbc3062b4a3518daa3bc3
