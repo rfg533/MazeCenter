@@ -1,5 +1,6 @@
 // Maze Center: installs, updates and repairs the Maze mods for GTA VI.
 #include "Core.h"
+#include "Words.h"
 #include "Version.h"
 #include <windowsx.h>
 #include <commctrl.h>
@@ -30,8 +31,15 @@ constexpr const char* VERSION = MAZE_VERSION;
 constexpr int W = 960, H = 812, LIST = 212, ROW = 92, DONE = WM_APP + 1;
 
 // ---- Words ----
-static bool g_polish = false;
-#define T(en, pl) (g_polish ? L##pl : L##en)
+static int g_language = ENGLISH;
+static const char* const CODES[LANGUAGES] = {"en", "pl", "de", "fr", "es", "pt"};
+static const wchar_t* const NAMES[LANGUAGES] = {L"English", L"Polski", L"Deutsch", L"Fran\u00e7ais", L"Espa\u00f1ol", L"Portugu\u00eas"};
+static const wchar_t* Say(const wchar_t* english, const wchar_t* polish) {
+    if (g_language == POLISH) return polish;
+    if (g_language > POLISH) for (const Word& w : WORDS) if (!wcscmp(w.english, english)) return w.text[g_language - 2];
+    return english;
+}
+#define T(en, pl) Say(L##en, L##pl)
 
 struct About { const char* id; const wchar_t *en, *pl; int picture; };
 static const About ABOUT[] = {
@@ -49,7 +57,7 @@ struct View { // what the window shows, made by a job
     Change::Last last;
     bool ready = false, offline = false;
 };
-struct Finished { View view; std::wstring text; bool good = true; bool restart = false; };
+struct Finished { View view; std::wstring text; bool good = true; bool restart = false; std::string open; Result problem; };
 
 static HWND g_window;
 static Center g_center;
@@ -58,22 +66,29 @@ static std::vector<bool> g_ticked;
 static std::thread g_job;
 static bool g_busy = true, g_closing = false, g_good = true;
 static std::wstring g_text;
+static std::string g_problem; // the last thing that went wrong, in English, for a report
 static Path g_launcherChoice;
 static float g_scale = 1;
 struct Zone { g::RectF r; int id; };
 static std::vector<Zone> g_zones;
 static int g_hot = 0, g_down = 0, g_focus = 0;
 static std::map<int, std::unique_ptr<g::Image>> g_pictures;
-enum : int { MAIN = 1, CHANGE, LANGUAGE, UNDO, LOGS, STOP, SELF, LOADER, TICK = 100, REMOVE = 200, REPAIR = 300 };
+enum : int { MAIN = 1, CHANGE, LANGUAGE, UNDO, LOGS, STOP, SELF, LOADER, REPORT, TICK = 100, REMOVE = 200, REPAIR = 300 };
 
 static Path Settings() { return g_center.data + L"\\settings.txt"; }
-static void SaveSettings() { const std::string t = std::string("language=") + (g_polish ? "pl" : "en") + "\nlauncher=" + Utf8(g_launcherChoice) + "\n"; WriteAll(Settings(), t.data(), t.size()); }
+static void SaveSettings() { const std::string t = std::string("language=") + CODES[g_language] + "\nlauncher=" + Utf8(g_launcherChoice) + "\n"; WriteAll(Settings(), t.data(), t.size()); }
 static void LoadSettings() {
-    g_polish = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_POLISH;
+    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+    case LANG_POLISH: g_language = POLISH; break;
+    case LANG_GERMAN: g_language = GERMAN; break;
+    case LANG_FRENCH: g_language = FRENCH; break;
+    case LANG_SPANISH: g_language = SPANISH; break;
+    case LANG_PORTUGUESE: g_language = PORTUGUESE; break;
+    }
     std::string t;
     if (!ReadAll(Settings(), &t)) return;
     for (const auto& l : Split(t, '\n')) {
-        if (l.rfind("language=", 0) == 0) g_polish = l == "language=pl";
+        for (int i = 0; i < LANGUAGES; i++) if (l == std::string("language=") + CODES[i]) g_language = i;
         if (l.rfind("launcher=", 0) == 0) g_launcherChoice = Wide(l.substr(9));
     }
 }
@@ -122,7 +137,7 @@ static void Look() {
 #endif
         g_center.launcher = l;
         bool offline = false;
-        if (!LoadCatalog(g_center.data, &g_center.catalog, &offline)) f.good = false, f.text = T("The list of mods couldn't be loaded. Check your internet connection and start Maze Center again.", "Nie udało się pobrać listy modów. Sprawdź internet i uruchom Maze Center jeszcze raz.");
+        if (!LoadCatalog(g_center.data, &g_center.catalog, &offline)) f.good = false, f.problem = {Error::Internet, L"catalogue"}, f.text = T("The list of mods couldn't be loaded. Check your internet connection and start Maze Center again.", "Nie udało się pobrać listy modów. Sprawdź internet i uruchom Maze Center jeszcze raz.");
         else if (repaired) f.text = T("The last change was cut off, so the old files were put back.", "Ostatnia zmiana została przerwana, więc stare pliki wróciły na miejsce.");
         f.view = MakeView(offline);
     });
@@ -132,7 +147,7 @@ static std::wstring Size(int64_t b) {
     wchar_t t[40];
     if (b >= 10 << 20) swprintf(t, 40, L"%lld MB", (long long)(b >> 20));
     else swprintf(t, 40, L"%.1f MB", b / 1048576.0);
-    if (g_polish) for (wchar_t& c : t) if (c == L'.') c = L',';
+    if (g_language != ENGLISH) for (wchar_t& c : t) if (c == L'.') c = L',';
     return t;
 }
 static bool CanHave(const Mod& m) { return g_view.launcher.Works() && (!m.needsVise || g_view.launcher.hasVise); }
@@ -143,7 +158,7 @@ static void Preselect() {
     for (const Status& s : g_view.status) any |= s.state != State::None;
     g_ticked.assign(mods.size(), false);
     // First visit: everything. Later only what needs an update or a repair.
-    for (size_t i = 0; i < mods.size() && i < g_view.status.size(); i++) g_ticked[i] = CanHave(mods[i]) && (any ? g_view.status[i].state != State::None && g_view.status[i].state != State::Good : true);
+    for (size_t i = 0; i < mods.size() && i < g_view.status.size(); i++) g_ticked[i] = CanHave(mods[i]) && (any ? g_view.status[i].state != State::None && g_view.status[i].state != State::Good && g_view.status[i].state != State::Newer : true);
 }
 struct Plan { std::vector<std::string> ids; int fresh = 0, other = 0; int64_t load = 0; };
 static Plan MakePlan() {
@@ -159,7 +174,7 @@ static Plan MakePlan() {
 static void InstallNow(std::vector<std::string> ids) {
     Start([ids](Finished& f) {
         const Result r = g_center.Install(ids);
-        f.good = bool(r), f.text = r ? T("Done. Start the game and have fun.", "Gotowe. Uruchom grę i baw się dobrze.") : Say(r);
+        f.good = bool(r), f.problem = r, f.text = r ? T("Done. Start the game and have fun.", "Gotowe. Uruchom grę i baw się dobrze.") : Say(r);
         f.view = MakeView(g_view.offline);
     });
 }
@@ -209,7 +224,7 @@ static void LoaderNow() {
     }
     Start([ids](Finished& f) {
         const Result r = g_center.Setup(ids);
-        f.good = bool(r), f.text = r ? T("Done. Now you can choose your mods.", "Gotowe. Teraz możesz wybrać mody.") : Say(r);
+        f.good = bool(r), f.problem = r, f.text = r ? T("Done. Now you can choose your mods.", "Gotowe. Teraz możesz wybrać mody.") : Say(r);
         f.view = MakeView(g_view.offline);
     });
 }
@@ -221,7 +236,7 @@ static void RemoveNow(int i) {
                    : T("Your settings and results are kept, and you can take this back.", "Ustawienia i wyniki zostaną, a usunięcie można cofnąć."), T("Remove", "Usuń"))) return;
     Start([id = m.id, name = m.name](Finished& f) {
         const Result r = g_center.Remove(id);
-        f.good = bool(r), f.text = r ? Wide(name) + T(" is removed.", ": usunięto.") : Say(r);
+        f.good = bool(r), f.problem = r, f.text = r ? Wide(name) + T(" is removed.", ": usunięto.") : Say(r);
         f.view = MakeView(g_view.offline);
     });
 }
@@ -231,7 +246,7 @@ static void UndoNow() {
     if (!Ask(T("Take back the last change?", "Cofnąć ostatnią zmianę?"), (removed ? T("This brings back: ", "Wróci: ") : T("The files from before this installation come back: ", "Wrócą pliki sprzed tej instalacji: ")) + what, T("Take back", "Cofnij"))) return;
     Start([](Finished& f) {
         const Result r = g_center.Undo();
-        f.good = bool(r), f.text = r ? T("The last change was taken back.", "Ostatnia zmiana cofnięta.") : Say(r);
+        f.good = bool(r), f.problem = r, f.text = r ? T("The last change was taken back.", "Ostatnia zmiana cofnięta.") : Say(r);
         if (r) g_center.launcher = core::Look(g_center.launcher.root); // it may have been ViceHook or VISE
         f.view = MakeView(g_view.offline);
     });
@@ -245,6 +260,23 @@ static void LogsNow() {
         g_center.stage = 3;
         f.good = g_center.PackLogs(to);
         f.text = f.good ? T("The logs are on your desktop: MazeCenter-logs.zip. Add this file to your report.", "Logi są na pulpicie: MazeCenter-logs.zip. Dodaj ten plik do zgłoszenia.") : T("The logs couldn't be saved.", "Nie udało się zapisać logów.");
+        f.view = MakeView(g_view.offline);
+    });
+}
+static void ReportNow() {
+    if (!Ask(T("Report a problem", "Zgłoś problem"), T("Your browser opens a report on GitHub that is filled in already, and the logs are saved on your desktop. Nothing is sent until you press the button there. You need a GitHub account.", "Przeglądarka otworzy gotowe zgłoszenie na GitHubie, a logi zapiszą się na pulpicie. Nic nie zostanie wysłane, dopóki nie klikniesz tam przycisku. Potrzebne jest konto na GitHubie."), T("Open the report", "Otwórz zgłoszenie"))) return;
+    PWSTR desk = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk))) return;
+    Path to = Path(desk) + L"\\MazeCenter-logs.zip";
+    CoTaskMemFree(desk);
+#ifdef MAZE_TEST
+    if (!Env(L"MAZE_SHOT").empty()) to = Env(L"MAZE_SHOT") + L".zip";
+#endif
+    Start([to, problem = g_problem](Finished& f) {
+        g_center.stage = 3;
+        const bool packed = g_center.PackLogs(to, problem);
+        f.open = g_center.ReportUrl(VERSION, problem);
+        f.text = packed ? T("The report is open in your browser. Write what happened, drag MazeCenter-logs.zip from your desktop there and send it.", "Zgłoszenie jest otwarte w przeglądarce. Napisz, co się stało, przeciągnij tam MazeCenter-logs.zip z pulpitu i wyślij.") : T("The report is open in your browser, but the logs couldn't be saved.", "Zgłoszenie jest otwarte w przeglądarce, ale nie udało się zapisać logów.");
         f.view = MakeView(g_view.offline);
     });
 }
@@ -263,7 +295,7 @@ static void UpdateSelf() {
             if (f.good && !MoveFileExW(fresh.c_str(), me.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) DeleteFileW(me.c_str()), MoveFileW(old.c_str(), me.c_str()), f.good = false;
         }
         f.restart = f.good;
-        if (!f.good) f.text = T("Maze Center couldn't update itself. You can download it from GitHub.", "Maze Center nie zdołał się zaktualizować. Możesz go pobrać z GitHuba.");
+        if (!f.good) f.problem = {Error::Files, L"self-update"}, f.text = T("Maze Center couldn't update itself. You can download it from GitHub.", "Maze Center nie zdołał się zaktualizować. Możesz go pobrać z GitHuba.");
         f.view = MakeView(g_view.offline);
     });
 }
@@ -296,10 +328,11 @@ static void Press(int id) {
     if (id == MAIN) InstallNow(MakePlan().ids);
     else if (id == STOP) g_center.progress.stop = true;
     else if (id == CHANGE) ChooseFolder();
-    else if (id == LANGUAGE) g_polish = !g_polish, g_text.clear(), SaveSettings();
+    else if (id == LANGUAGE) g_language = (g_language + 1) % LANGUAGES, g_text.clear(), SaveSettings();
     else if (id == LOADER) LoaderNow();
     else if (id == UNDO) UndoNow();
     else if (id == LOGS) LogsNow();
+    else if (id == REPORT) ReportNow();
     else if (id == SELF) UpdateSelf();
     else if (id >= REPAIR) InstallNow({mods[id - REPAIR].id});
     else if (id >= REMOVE) RemoveNow(id - REMOVE);
@@ -356,7 +389,7 @@ static void Row(g::Graphics& c, size_t i) {
     const Status& s = g_view.status[i];
     const float y = (float)(LIST + (int)i * ROW);
     const g::RectF card(24, y, W - 48, ROW - 10);
-    const bool can = CanHave(m), ticked = can && g_ticked[i], good = s.state == State::Good;
+    const bool can = CanHave(m), ticked = can && g_ticked[i], good = s.state == State::Good || s.state == State::Newer;
     Fill(c, card, 10, !g_busy && g_hot == TICK + (int)i ? CARD_HOT : CARD);
     if (ticked) Stroke(c, card, 10, PINK, 1.5f);
     // the box
@@ -372,7 +405,7 @@ static void Row(g::Graphics& c, size_t i) {
     for (const About& x : ABOUT) if (m.id == x.id) a = &x;
     if (a) if (g::Image* p = Picture(a->picture)) { g::GraphicsPath clip; Round(clip, g::RectF(82, y + 8, 117, 66), 7); c.SetClip(&clip); c.DrawImage(p, g::RectF(81, y + 7, 119, 68)); c.ResetClip(); }
     Text(c, Wide(m.name), g::RectF(216, y + 12, 330, 28), 21, WHITE, true);
-    Text(c, a ? g_polish ? a->pl : a->en : L"", g::RectF(216, y + 42, 400, 24), 15, SOFT);
+    Text(c, a ? Say(a->en, a->pl) : L"", g::RectF(216, y + 42, 400, 24), 15, SOFT);
 
     std::wstring one, two;
     g::Color k = SOFT;
@@ -383,6 +416,7 @@ static void Row(g::Graphics& c, size_t i) {
     case State::Old: one = T("Update", "Aktualizacja"), two = had + L" \u2192 " + v, k = PINK; break;
     case State::Broken: one = T("Files missing", "Brakuje plików"), two = std::to_wstring(s.bad) + T(" to repair", " do naprawy"), k = ORANGE; break;
     case State::Misplaced: one = T("Wrong folder", "Zły folder"), two = T("will be moved", "zostanie przeniesiony"), k = ORANGE; break;
+    case State::Newer: one = T("Newer than on the list", "Nowszy niż na liście"), two = had, k = CYAN; break;
     case State::Unknown: one = T("Unknown version", "Nieznana wersja"), two = T("will become ", "zmieni się na ") + v, k = ORANGE; break;
     }
     if (!can && g_view.launcher.Works()) one = T("Needs VISE", "Wymaga VISE"), two = L"", k = ORANGE;
@@ -405,7 +439,7 @@ static void Draw(g::Graphics& c) {
     c.SetSmoothingMode(g::SmoothingModeAntiAlias), c.SetInterpolationMode(g::InterpolationModeHighQualityBicubic), c.SetTextRenderingHint(g::TextRenderingHintAntiAliasGridFit), c.SetPixelOffsetMode(g::PixelOffsetModeHighQuality);
     c.Clear(BACK);
     if (g::Image* p = Picture(200)) c.DrawImage(p, g::RectF(0, 0, W, 132));
-    Button(c, g::RectF(W - 92, 14, 68, 30), LANGUAGE, g_polish ? L"English" : L"Polski", SOFT, 13);
+    Button(c, g::RectF(W - 112, 14, 88, 30), LANGUAGE, NAMES[g_language], SOFT, 13);
 
     const Launcher& l = g_view.launcher;
     const g::RectF bar(24, 146, W - 48, 52);
@@ -465,9 +499,12 @@ static void Draw(g::Graphics& c) {
         Button(c, big, MAIN, t, PINK, 19, true);
     }
     const bool back = g_view.last.there && g_view.last.finished;
-    if (back) Button(c, g::RectF(24, y + 58, 170, 38), UNDO, T("Undo last change", "Cofnij zmianę"), LINE);
-    if (l.Works() && g_view.ready) Button(c, g::RectF(back ? 204.f : 24.f, y + 58, 150, 38), LOGS, T("Pack logs", "Spakuj logi"), LINE);
-    if (!g_busy && Compare(g_center.catalog.version, VERSION) > 0) Button(c, g::RectF(364, y + 58, 190, 38), SELF, T("New Maze Center ", "Nowy Maze Center ") + Wide(g_center.catalog.version), CYAN, 13);
+    if (back) Button(c, g::RectF(24, y + 58, 160, 38), UNDO, T("Undo last change", "Cofnij zmianę"), LINE);
+    float x = back ? 194.f : 24.f;
+    if (l.Works() && g_view.ready) Button(c, g::RectF(x, y + 58, 126, 38), LOGS, T("Pack logs", "Spakuj logi"), LINE), x += 136;
+    // it stands out after something went wrong
+    if (!g_busy) Button(c, g::RectF(x, y + 58, 160, 38), REPORT, T("Report a problem", "Zgłoś problem"), g_good ? LINE : ORANGE);
+    if (!g_busy && Compare(g_center.catalog.version, VERSION) > 0) Button(c, g::RectF(W - 308, 14, 206, 30), SELF, T("New Maze Center ", "Nowy Maze Center ") + Wide(g_center.catalog.version), PINK, 13, true);
     Text(c, L"Maze Center " + Wide(VERSION) + L"  \u00B7  maze179", g::RectF(W - 324, 132 - 24, 300, 18), 12, SOFT, false, RIGHT);
 }
 static void Paint(HDC to, int w, int h) {
@@ -531,6 +568,16 @@ static LRESULT CALLBACK Proc(HWND w, UINT m, WPARAM a, LPARAM b) {
         if (g_job.joinable()) g_job.join();
         KillTimer(w, 1);
         g_view = f->view, g_text = f->text, g_good = f->good, g_busy = false;
+        if (f->problem.error != Error::None && f->problem.error != Error::Stopped) {
+            const int was = g_language;
+            g_language = ENGLISH, g_problem = Utf8(Say(f->problem)), g_language = was;
+        } else if (f->good && f->open.empty()) g_problem.clear();
+        if (!f->open.empty()) {
+#ifdef MAZE_TEST
+            if (!Env(L"MAZE_SHOT").empty()) WriteAll(Env(L"MAZE_SHOT") + L".url", f->open.data(), f->open.size()); else
+#endif
+            ShellExecuteW(w, L"open", Wide(f->open).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
         if (f->restart) { g_closing = true; ShellExecuteW(nullptr, L"open", OwnFile().c_str(), L"--updated", nullptr, SW_SHOWNORMAL); }
         if (g_closing) { DestroyWindow(w); return 0; }
         Preselect();
@@ -574,7 +621,7 @@ int WINAPI wWinMain(HINSTANCE me, HINSTANCE, LPWSTR line, int show) {
     g_center.data = Env(L"LOCALAPPDATA") + L"\\MazeCenter";
     LoadSettings();
 #ifdef MAZE_TEST
-#include "test_hooks.h"
+#include "../test_hooks.h"
 #endif
     WNDCLASSEXW c{sizeof(c), CS_DBLCLKS & 0, Proc, 0, 0, me, LoadIconW(me, MAKEINTRESOURCEW(1)), nullptr, nullptr, nullptr, L"MazeCenter", (HICON)LoadImageW(me, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0)};
     RegisterClassExW(&c);

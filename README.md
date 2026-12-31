@@ -6,7 +6,7 @@
 
 **Installs, updates and repairs the Maze mods for GTA VI**
 
-![Version](https://img.shields.io/badge/version-1.1.0-ff4fb4)
+![Version](https://img.shields.io/badge/version-1.2.5-ff4fb4)
 ![Windows](https://img.shields.io/badge/Windows-10_and_11-12bdbb)
 ![Licence](https://img.shields.io/badge/licence-MIT-ffb84d)
 
@@ -44,6 +44,7 @@ You need game build **1.0.2.1** and a launcher. The mods run on **ViceHook** or 
 - **ViceHook and VISE:** installs or updates them in the versions the Maze mods were tested with. Your other mods, your menu and your settings stay.
 - **Repair:** checks every file of a mod and downloads only the missing or damaged ones.
 - **Wrong folder:** moves a mod that is in `mods` instead of `plugins`, or the other way round.
+- **Six languages:** English, German, French, Spanish, Portuguese and Polish. A button changes the language.
 - **Undo:** takes back the last change. The files from before come back.
 - **Remove:** takes a mod out and keeps its settings.
 - **Pack logs:** puts the logs into one ZIP on your desktop for a bug report. Your Windows user name is taken out of the paths.

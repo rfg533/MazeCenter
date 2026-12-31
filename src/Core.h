@@ -403,13 +403,26 @@ inline bool LoadCatalog(const Path& data, Catalog* out, bool* offline) {
 
 // ---- What is installed ----
 
-enum class State { None, Good, Old, Broken, Misplaced, Unknown };
+enum class State { None, Good, Old, Broken, Misplaced, Unknown, Newer };
 struct Status {
     State state = State::None;
     std::string version; // on the disk, when known
     int bad = 0;         // files missing or of another size
 };
 inline Path PlaceOf(const Launcher& l, const Item& i) { return (i.plugin ? l.Plugins() : l.Mods()) + L"\\" + Slashes(Wide(i.path)); }
+
+// A mod says its name and version itself, so one that isn't on the list yet, or no longer, is known too.
+inline std::string OwnVersion(const Path& file, const std::string& name) {
+    std::string all;
+    if (!ReadAll(file, &all)) return "";
+    for (size_t at = all.find(name + " "); at != std::string::npos; at = all.find(name + " ", at + 1)) {
+        size_t end = at += name.size() + 1;
+        while (end < all.size() && (isdigit((unsigned char)all[end]) || all[end] == '.')) end++;
+        const std::string v = all.substr(at, end - at);
+        if (v.size() < 12 && std::count(v.begin(), v.end(), '.') == 2 && isdigit((unsigned char)v.back()) && isdigit((unsigned char)v[0])) return v;
+    }
+    return "";
+}
 
 inline Status Check(const Launcher& l, const Mod& m, bool thorough = false) {
     Status s;
@@ -419,12 +432,12 @@ inline Status Check(const Launcher& l, const Mod& m, bool thorough = false) {
     const std::string hash = HashFile(right ? here : there);
     const auto k = m.known.find(hash);
     const bool newest = !m.items.empty() && std::any_of(m.items.begin(), m.items.end(), [&](const Item& i) { return i.hash == hash; });
-    s.version = newest ? m.version : k != m.known.end() ? k->second : "";
+    s.version = newest ? m.version : k != m.known.end() ? k->second : OwnVersion(right ? here : there, m.name);
     for (const Item& i : m.items) {
         const Path p = PlaceOf(l, i);
         if (SizeOf(p) != i.size || (thorough && HashFile(p) != i.hash)) s.bad++;
     }
-    s.state = wrong ? State::Misplaced : newest ? s.bad ? State::Broken : State::Good : s.version.empty() ? State::Unknown : State::Old;
+    s.state = wrong ? State::Misplaced : newest ? s.bad ? State::Broken : State::Good : s.version.empty() ? State::Unknown : Compare(s.version, m.version) > 0 ? State::Newer : State::Old;
     return s;
 }
 
@@ -824,29 +837,89 @@ struct Center {
         return Change::Undo(Backup()) ? Result{} : Result{Error::Undo};
     }
 
-    // The logs in one ZIP, without the player's name in the paths.
-    bool PackLogs(const Path& to) const {
-        zip::Writer z;
-        const std::string user = Utf8(NameOf(Env(L"USERPROFILE")));
-        auto add = [&](const Path& p, const std::string& as) {
-            std::string t;
-            if (!ReadAll(p, &t, 32 << 20)) return;
-            for (size_t i = 0; user.size() && (i = t.find("\\" + user, i)) != std::string::npos;) t.replace(i, user.size() + 1, "\\<user>"), i += 7;
-            for (size_t i = 0; user.size() && (i = t.find("/" + user, i)) != std::string::npos;) t.replace(i, user.size() + 1, "/<user>"), i += 7;
-            z.Add(as, t);
-        };
-        for (const wchar_t* d : {L"mods", L"plugins"}) {
-            for (const Path& n : Names(launcher.root + L"\\" + d + L"\\Maze*.log", false)) add(launcher.root + L"\\" + d + L"\\" + n, Utf8(d) + "/" + Utf8(n));
-            add(launcher.root + L"\\" + d + L"\\ViceHook.log", Utf8(d) + "/ViceHook.log");
+    // Without the name of the Windows account in the paths, however it is written.
+    static std::string Clean(const std::string& t, const std::wstring& name = NameOf(Env(L"USERPROFILE"))) {
+        if (name.empty()) return t;
+        const auto low = [](std::string s) { for (char& c : s) c = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c); return s; };
+        const std::string user = low(Utf8(name)), all = low(t);
+        std::string out;
+        size_t from = 0;
+        for (size_t i = 0; (i = all.find(user, i)) != std::string::npos; i += user.size()) {
+            const char after = i + user.size() < t.size() ? t[i + user.size()] : 0;
+            if (!i || (t[i - 1] != '\\' && t[i - 1] != '/') || isalnum((uint8_t)after) || after == '_' || after == '-') continue;
+            out.append(t, from, i - from) += "<user>", from = i + user.size();
         }
-        add(launcher.root + L"\\vise.log", "vise.log");
-        add(SetupLog(), "vise-install.log");
-        std::string about = "Maze Center report\r\nLauncher: " + Utf8(launcher.name) + "\r\nViceHook in mods: " + (launcher.hookInMods ? launcher.hook.empty() ? "yes" : launcher.hook : "no") + "\r\nVISE: " + (launcher.hasVise ? launcher.vise.empty() ? "yes" : launcher.vise : "no") + "\r\n";
-        static const char* STATES[] = {"not installed", "good", "old", "files missing", "in the wrong folder or twice", "unknown version"};
-        for (const Mod& m : catalog.mods) { const Status s = Check(launcher, m, true); about += m.name + ": " + STATES[(int)s.state] + (s.version.empty() ? "" : ", " + s.version) + (s.state != State::None && s.bad ? ", " + std::to_string(s.bad) + " files differ" : "") + "\r\n"; }
-        z.Add("about.txt", about);
+        return out.append(t, from, std::string::npos);
+    }
+    std::vector<std::pair<Path, std::string>> Logs() const { // the file and its name in the ZIP
+        std::vector<std::pair<Path, std::string>> out;
+        if (!launcher.root.empty()) {
+            for (const wchar_t* d : {L"mods", L"plugins"}) {
+                for (const Path& n : Names(launcher.root + L"\\" + d + L"\\Maze*.log", false)) out.push_back({launcher.root + L"\\" + d + L"\\" + n, Utf8(d) + "/" + Utf8(n)});
+                out.push_back({launcher.root + L"\\" + d + L"\\ViceHook.log", Utf8(d) + "/ViceHook.log"});
+            }
+            out.push_back({launcher.root + L"\\vise.log", "vise.log"});
+        }
+        out.push_back({SetupLog(), "vise-install.log"});
+        return out;
+    }
+    std::string About(bool thorough) const {
+        std::string about = "Launcher: " + (launcher.root.empty() ? "not found" : Utf8(launcher.name)) + "\r\nViceHook in mods: " + (launcher.hookInMods ? launcher.hook.empty() ? "yes" : launcher.hook : "no") + "\r\nVISE: " + (launcher.hasVise ? launcher.vise.empty() ? "yes" : launcher.vise : "no") + "\r\n";
+        static const char* STATES[] = {"not installed", "good", "old", "files missing", "in the wrong folder or twice", "unknown version", "newer than the list"};
+        if (!launcher.root.empty()) for (const Mod& m : catalog.mods) { const Status s = Check(launcher, m, thorough); about += m.name + ": " + STATES[(int)s.state] + (s.version.empty() ? "" : ", " + s.version) + (s.state != State::None && s.bad ? ", " + std::to_string(s.bad) + " files differ" : "") + "\r\n"; }
+        return about;
+    }
+    // The logs in one ZIP. PROBLEM: what went wrong last, or nothing.
+    bool PackLogs(const Path& to, const std::string& problem = {}) const {
+        zip::Writer z;
+        std::string t;
+        for (const auto& [p, as] : Logs()) if (ReadAll(p, &t, 32 << 20)) z.Add(as, Clean(t));
+        z.Add("about.txt", "Maze Center report\r\n" + (problem.empty() ? "" : "Problem: " + Clean(problem) + "\r\n") + About(true));
         const std::string all = z.Done();
         return WriteAll(to, all.data(), all.size());
+    }
+
+    // Lines of the logs that sound like trouble, the last few of each.
+    std::vector<std::string> Trouble() const {
+        std::vector<std::string> out;
+        std::string t;
+        for (const auto& [p, as] : Logs()) {
+            if (!ReadAll(p, &t, 32 << 20)) continue;
+            std::vector<std::string> some;
+            const auto lines = Split(t.size() > 1 << 18 ? t.substr(t.size() - (1 << 18)) : t, '\n');
+            for (size_t i = lines.size(); i-- && some.size() < 3;) {
+                std::string low = lines[i], line = Clean(lines[i]);
+                for (char& c : low) c = (char)tolower((uint8_t)c);
+                bool bad = false;
+                for (const char* w : {"error", "fail", "exception", "crash", "could not", "couldn't", "refused"}) bad |= low.find(w) != std::string::npos;
+                for (const char* w : {"no error", "0 error", "0 fail", "errors: 0", "failed: 0", "failed=0", "errors=0"}) bad &= low.find(w) == std::string::npos;
+                if (!bad) continue;
+                for (char& c : line) if ((uint8_t)c >= 0x7F || (uint8_t)c < 32) c = c == '\t' ? ' ' : '?';
+                line = as.substr(as.rfind('/') + 1) + ": " + line.substr(0, 150);
+                if (std::find(some.begin(), some.end(), line) == some.end()) some.push_back(line);
+            }
+            out.insert(out.end(), some.rbegin(), some.rend());
+        }
+        return out;
+    }
+    // The address of a report on GitHub that is filled in already. The player reads it there and sends it, or doesn't.
+    // Windows opens addresses of up to 2083 letters.
+    std::string ReportUrl(const std::string& version, const std::string& problem) const {
+        const auto coded = [](const std::string& t) {
+            std::string o;
+            for (const char c : t) if (isalnum((uint8_t)c) || (c && strchr("-_.~", c))) o += c; else o += '%', o += "0123456789ABCDEF"[(uint8_t)c >> 4], o += "0123456789ABCDEF"[c & 15];
+            return o;
+        };
+        std::string about = About(false), tail;
+        about.erase(std::remove(about.begin(), about.end(), '\r'), about.end());
+        std::string what = Clean(problem).substr(0, 160);
+        while (!what.empty() && ((uint8_t)what.back() & 0xC0) == 0x80) what.pop_back(); // not half a letter
+        if (!what.empty() && (uint8_t)what.back() >= 0xC0) what.pop_back();
+        const std::string head = "https://github.com/rfg533/MazeCenter/issues/new?title=" + coded(what.empty() ? "Problem: " : "Problem: " + what.substr(0, what.find_first_of(".:"))) + "&body=",
+            body = "**What happened?**\n\n\n**Logs:** please drag MazeCenter-logs.zip from your desktop here.\n\n```\nMaze Center " + version + "\n" + (what.empty() ? "" : "Problem: " + what + "\n") + about;
+        std::string url = head + coded(body);
+        for (const auto& line : Trouble()) { const std::string more = coded(line + "\n"); if (url.size() + tail.size() + more.size() < 2000) tail += more; }
+        return url + tail + coded("```\n");
     }
 
 private:
