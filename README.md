@@ -28,6 +28,8 @@ No more guessing which file goes into which folder. Maze Center finds your launc
 
 ![Downloading mods](images/downloading.jpg)
 
+![Speaks your language](images/speaks-your-language.jpg)
+
 ## 🚀 How to use it
 
 1. Download **MazeCenter.exe** from the [latest release](../../releases/latest). There is nothing to install.
